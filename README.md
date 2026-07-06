@@ -39,7 +39,7 @@ No todas las métricas numéricas son “IA pura”. El sistema distingue explí
 
 | Tipo | Significado | Ejemplos |
 |---|---|---|
-| `ai` | Modelo IA real usado para esa señal/métrica | YOLO, DeepFace, VideoMAE, Qwen, Whisper, CLIP |
+| `ai` | Modelo IA real usado para esa señal/métrica | YOLO, HSEmotion, VideoMAE, Qwen, Whisper, CLIP |
 | `derived` | Fórmula o composición sobre señales reales | virality score, retention score si no hay modelo ML |
 | `heuristic` | Regla local explícita | fallback configurable o provider heurístico |
 | `mock` | Solo demo inicial | vídeo/datos de muestra |
@@ -50,7 +50,7 @@ No todas las métricas numéricas son “IA pura”. El sistema distingue explí
 | Área | Provider actual/recomendado | Estado |
 |---|---|---|
 | Objetos/visual | YOLO | IA real si dependencias/modelo disponibles |
-| Emoción | DeepFace | IA real si dependencias disponibles |
+| Emoción | HSEmotion (YOLOv8-Face + ByteTrack, PyTorch) | IA real; sustituye a DeepFace/TF (más rápido y preciso). `deepface` sigue disponible como opción |
 | Temporal/action | VideoMAE | IA real si `ENABLE_TEMPORAL_ANALYSIS=true` |
 | Explicaciones | Qwen | IA generativa para texto/razones |
 | Transcripción | Whisper/faster-whisper | IA real si `AUREA_WHISPER_ENABLED=true` |
@@ -79,7 +79,7 @@ virality-analyzer/
 │     ├─ services/             Storage, queue y orquestación
 │     ├─ workers/              Jobs de análisis
 │     ├─ processing/           FFmpeg, frames, audio, clips, escenas, timeline
-│     └─ ai_services/          YOLO, DeepFace, VideoMAE, Qwen, Whisper, CLIP,
+│     └─ ai_services/          YOLO, HSEmotion, VideoMAE, Qwen, Whisper, CLIP,
 │                              predictors derived/ML y analyzers heurísticos
 │
 ├─ shared/                    JSON Schema + tipos TypeScript compartidos
@@ -101,7 +101,7 @@ FastAPI crea analysis_id y job
 Worker analiza vídeo real
    │
    ├─ FFmpeg/OpenCV/librosa: señales reales
-   ├─ YOLO/DeepFace/VideoMAE/Whisper/CLIP/Qwen: IA si disponible
+   ├─ YOLO/HSEmotion/VideoMAE/Whisper/CLIP/Qwen: IA si disponible
    ├─ métricas derived cuando corresponde
    └─ provider_status + metric_sources
    │
@@ -137,6 +137,14 @@ pip install -e backend
 
 # Recomendado para desarrollo completo local
 pip install -e "backend[all,dev]"
+
+# Pipeline de IA visual/emoción (no incluido en los extras del paquete):
+# YOLO, YOLOv8-Face + ByteTrack + HSEmotion, VideoMAE, CLIP, Qwen…
+pip install torch torchvision ultralytics supervision hsemotion opencv-python
+
+# Backend ONNX opcional para HSEmotion (ver sección de emoción):
+pip install onnxruntime-gpu   # runtime GPU
+pip install onnx              # solo para la exportación inicial a .onnx
 
 # Servidor API
 uvicorn app.main:app --reload --app-dir backend
@@ -196,7 +204,7 @@ curl http://127.0.0.1:8000/api/viral-intelligence/analysis/<analysis_id>
 1. **Probe del vídeo**: duración, fps, resolución y streams con FFmpeg/OpenCV.
 2. **Frames**: sampling visual para movimiento, brillo y señales temporales.
 3. **Detección visual**: YOLO si está activo/disponible.
-4. **Emoción**: DeepFace para emoción dominante, arousal, valence e intensidad.
+4. **Emoción**: pipeline PyTorch YOLOv8-Face + ByteTrack + HSEmotion (AffectNet) para emoción dominante, arousal, valence e intensidad. `deepface` sigue disponible como proveedor opcional.
 5. **Audio**: energía, silencios y cambios con librosa.
 6. **Transcripción**: Whisper/faster-whisper si está activo.
 7. **Hooks de texto**: Qwen por defecto configurable; regex solo si se fuerza.
@@ -236,7 +244,7 @@ La configuración base de `Settings` usa prefijo `AUREA_`. Los providers nuevos 
 
 ```bash
 VISUAL_ANALYZER_PROVIDER=yolo
-EMOTION_ANALYZER_PROVIDER=deepface
+EMOTION_ANALYZER_PROVIDER=hsemotion
 ENABLE_TEMPORAL_ANALYSIS=true
 TEMPORAL_ANALYZER_PROVIDER=videomae
 EXPLANATION_PROVIDER=qwen
@@ -247,6 +255,43 @@ SCENE_DETECTION_ENABLED=true
 AUREA_WHISPER_ENABLED=true
 AUREA_AUDIO_ENABLED=true
 ```
+
+### Backend de emoción HSEmotion: torch (por defecto) u ONNX Runtime
+
+El pipeline de emoción (`YOLOv8-Face → ByteTrack → HSEmotion`) corre por defecto
+en PyTorch. Opcionalmente puede usar ONNX Runtime (GPU) con **inferencia por
+lotes** de todas las caras de un frame en una sola llamada:
+
+```bash
+AUREA_HSEMOTION_BACKEND=onnx   # onnx | torch (por defecto torch)
+```
+
+- La primera vez exporta el extractor de features de HSEmotion a
+  `~/.hsemotion/enet_b2_8.onnx` (+ cabecera lineal en `.npz`) y luego reutiliza
+  el fichero cacheado. Directorio configurable con `AUREA_HSEMOTION_ONNX_DIR`.
+- La exportación necesita el paquete `onnx` en el venv **solo la primera vez**
+  (`.venv/bin/pip install onnx`). Si falta, el backend registra un aviso y hace
+  *fallback* automático a torch sin romper el análisis.
+- Las librerías CUDA/cuDNN empaquetadas en el venv (`nvidia/*`) se precargan en
+  runtime (allow-list mínima; se importa `torch` primero), así que no hace falta
+  tocar `LD_LIBRARY_PATH`.
+- La mayor ganancia es el **batching**: todas las caras de un frame se infieren
+  en una sola llamada. En estado estable el backend ONNX es ~3×–7× más rápido
+  que torch por lote; la paridad de salida frente a torch es exacta
+  (diff valence/arousal ~1e-4, misma etiqueta dominante).
+
+#### Variables del pipeline de emoción / detección de caras
+
+| Variable | Default | Descripción |
+|---|---:|---|
+| `AUREA_HSEMOTION_BACKEND` | `torch` | Backend de inferencia de emoción: `torch` u `onnx` |
+| `AUREA_HSEMOTION_MODEL` | `enet_b2_8` | Modelo HSEmotion (EfficientNet/AffectNet) a cargar |
+| `AUREA_HSEMOTION_ONNX_DIR` | `~/.hsemotion` | Directorio donde se cachea el `.onnx` exportado + cabecera `.npz` |
+| `AUREA_FACE_DETECTOR_REPO` | `arnabdhar/YOLOv8-Face-Detection` | Repo HF del detector YOLOv8-Face |
+| `AUREA_FACE_DETECTOR_FILE` | `model.pt` | Fichero de pesos dentro del repo HF |
+| `AUREA_FACE_DETECTOR_PATH` | — | Ruta local a pesos YOLOv8-Face (tiene prioridad sobre el repo HF) |
+| `AUREA_FACE_DETECTOR_CONF` | `0.35` | Umbral de confianza de detección de caras |
+| `AUREA_EMOTION_REFRESH_SECONDS` | `1.0` | Ventana de caché por Track ID: no recalcula emoción de una cara dentro de esta ventana |
 
 ### Modelos ML opcionales para sustituir métricas derived
 
@@ -271,6 +316,7 @@ VIRALITY_MODEL_PATH=/ruta/al/modelo_virality.joblib
 | `AUREA_QUEUE_BACKEND` | `thread` | `thread` o `redis` |
 | `AUREA_REDIS_URL` | `redis://localhost:6379/0` | Redis para RQ |
 | `VITE_API_BASE_URL` | vacío | URL backend desde frontend si hace falta |
+| `AUREA_PROXY_MAX_HEIGHT` | `720` | Altura del proxy descalado para las etapas visuales (una sola decodificación GPU/NVDEC compartida por sampling/CLIP/VideoMAE/scenedetect). `0` desactiva el proxy |
 
 ---
 

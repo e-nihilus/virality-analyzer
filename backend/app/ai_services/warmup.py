@@ -85,6 +85,17 @@ def _warm_deepface() -> None:
     DeepFace.analyze(img_path=blank, actions=["emotion"], enforce_detection=False)
 
 
+def _warm_hsemotion() -> None:
+    from .emotion.hsemotion_pipeline import _load_emotion_backend, _load_face_detector
+
+    # Pre-load the YOLOv8-Face detector plus the active emotion backend
+    # (ONNX Runtime session when AUREA_HSEMOTION_BACKEND=onnx, else the torch
+    # recognizer) so the first uploaded video does not pay their load/export
+    # cost during analysis.
+    _load_face_detector()
+    _load_emotion_backend()
+
+
 def _run_warmup() -> None:
     """Load every model enabled by the current configuration."""
     logger.info("Starting model warm-up …")
@@ -92,7 +103,10 @@ def _run_warmup() -> None:
     if _env_flag("VISUAL_ANALYZER_PROVIDER", "heuristic") == "yolo":
         _warm("YOLO", _warm_yolo)
 
-    if _env_flag("EMOTION_ANALYZER_PROVIDER", "deepface") == "deepface":
+    emotion_provider = _env_flag("EMOTION_ANALYZER_PROVIDER", "hsemotion")
+    if emotion_provider == "hsemotion":
+        _warm("HSEmotion", _warm_hsemotion)
+    elif emotion_provider == "deepface":
         _warm("DeepFace", _warm_deepface)
 
     if _env_flag("MEMORABILITY_SCORER", "clip") == "clip":

@@ -33,7 +33,7 @@ class Settings(BaseSettings):
 
     # Phase 14: model-adapter provider flags (heuristic defaults)
     visual_analyzer_provider: str = "heuristic"  # heuristic | yolo
-    emotion_analyzer_provider: str = "heuristic"  # heuristic | deepface
+    emotion_analyzer_provider: str = "hsemotion"  # heuristic | hsemotion | deepface
     enable_temporal_analysis: bool = False
     temporal_analyzer_provider: str = "heuristic"  # heuristic | videomae
     explanation_provider: str = "heuristic"  # heuristic | qwen

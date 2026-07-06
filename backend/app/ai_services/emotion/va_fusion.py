@@ -26,6 +26,7 @@ def fuse_timeline_valence_arousal(
     face_valence: list[float] | None = None,
     face_arousal: list[float] | None = None,
     face_dominant_emotions: list[str | None] | None = None,
+    face_provider: str = "deepface",
     audio_voice_intensity: list[float] | None = None,
     audio_beat_drop: list[float] | None = None,
     audio_laughter_scream: list[float] | None = None,
@@ -39,6 +40,7 @@ def fuse_timeline_valence_arousal(
         valence=face_valence,
         arousal=face_arousal,
         dominant_emotions=face_dominant_emotions,
+        provider=face_provider,
     )
     text_signals = text_emotion_signals(
         timestamps=timestamps,

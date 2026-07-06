@@ -10,6 +10,7 @@ from ..processing.clip_ranker import build_clip_context, rank_clips, structured_
 from ..processing.ffmpeg_probe import probe_video
 from ..processing.scene_detector import detect_scene_cuts, pacing_score_from_cuts
 from ..processing.timeline_builder import build_timeline
+from ..processing.video_proxy import ensure_downscaled_proxy
 from ..schemas.analysis import (
     AnalysisResult,
     AnalysisSource,
@@ -27,6 +28,7 @@ from ..schemas.analysis import (
 from .feature_store import build_and_persist_multimodal_features
 from .audio_analyzer import analyze_audio, librosa_available
 from .emotion_analyzer import analyze_frames_deepface, dominant_emotion_from_frame_signals
+from .emotion.hsemotion_pipeline import analyze_frames_hsemotion
 from .emotion.va_fusion import dominant_emotion_from_points, fuse_timeline_valence_arousal
 from .explanation_generator import HeuristicExplanationGenerator, QwenExplanationGenerator
 from .provider_factory import (
@@ -49,7 +51,7 @@ logger = logging.getLogger(__name__)
 
 SAMPLE_INTERVAL = 1.0  # seconds between sampled frames
 
-_AI_PROVIDERS = {"yolo", "deepface", "videomae", "qwen", "clip", "whisper", "ml"}
+_AI_PROVIDERS = {"yolo", "deepface", "hsemotion", "videomae", "qwen", "clip", "whisper", "ml"}
 
 
 def _normalize(values: list[float]) -> list[float]:
@@ -330,12 +332,22 @@ def analyze_video(
         height=height,
     )
 
+    # Step 1b: Build a single downscaled proxy (GPU/NVDEC when available) so the
+    # visual/CLIP/VideoMAE/scene-detection stages decode a small file instead of
+    # re-decoding the full-resolution source several times. Audio-dependent
+    # stages keep using the original. Falls back to the original on any failure.
+    visual_source = ensure_downscaled_proxy(
+        video_path, output_dir, source_height=height or None
+    ) or video_path
+    if visual_source != video_path:
+        logger.info("Using downscaled proxy for visual stages: %s", visual_source)
+
     # Step 2: Extract visual signals (provider + fallback)
     requested_visual_provider = _env_flag("VISUAL_ANALYZER_PROVIDER", "heuristic")
     visual_adapter = get_visual_analyzer()
     try:
         visual = visual_adapter.analyze(
-            video_path=video_path,
+            video_path=visual_source,
             output_dir=output_dir,
             interval_seconds=SAMPLE_INTERVAL,
         )
@@ -345,7 +357,7 @@ def analyze_video(
             getattr(visual_adapter, "provider_name", "unknown"),
         )
         visual = HeuristicVisualAnalyzer().analyze(
-            video_path=video_path,
+            video_path=visual_source,
             output_dir=output_dir,
             interval_seconds=SAMPLE_INTERVAL,
         )
@@ -440,7 +452,7 @@ def analyze_video(
                 if frame_step is None:
                     import cv2 as _cv2
 
-                    _cap = _cv2.VideoCapture(video_path)
+                    _cap = _cv2.VideoCapture(visual_source)
                     _fps = _cap.get(_cv2.CAP_PROP_FPS) or 30.0
                     _cap.release()
                     frame_step = max(1, int(_fps * SAMPLE_INTERVAL))
@@ -454,26 +466,40 @@ def analyze_video(
         detection_density = [c / max(max_count, 1) for c in counts]
         logger.info("YOLO detection density: max=%d detections/frame", max_count)
 
-    # Step 2d: DeepFace per-frame emotion for timeline enrichment
+    # Step 2d: Per-frame face emotion for timeline enrichment.
+    # Default provider is the PyTorch YOLOv8-Face + ByteTrack + HSEmotion
+    # pipeline (fast, no TensorFlow); "deepface" is kept as an optional legacy
+    # provider. ``face_provider`` records which real provider actually produced
+    # the signals so downstream provenance stays accurate.
     face_valence: list[float] | None = None
     face_arousal: list[float] | None = None
     face_signals = None
-    requested_emotion_provider = _env_flag("EMOTION_ANALYZER_PROVIDER", "deepface")
-    if requested_emotion_provider == "deepface":
-        logger.info("Running DeepFace per-frame analysis for timeline enrichment")
+    face_provider = "heuristic"
+    requested_emotion_provider = _env_flag("EMOTION_ANALYZER_PROVIDER", "hsemotion")
+    if requested_emotion_provider in {"hsemotion", "deepface"}:
+        analyzer_fn = (
+            analyze_frames_hsemotion
+            if requested_emotion_provider == "hsemotion"
+            else analyze_frames_deepface
+        )
+        logger.info("Running %s per-frame analysis for timeline enrichment", requested_emotion_provider)
         try:
-            face_signals = analyze_frames_deepface(
+            face_signals = analyzer_fn(
                 samples=visual.samples or None,
-                video_path=video_path,
+                video_path=visual_source,
                 interval_seconds=SAMPLE_INTERVAL,
             )
             if face_signals:
                 face_valence = face_signals.valence
                 face_arousal = face_signals.arousal
-                logger.info("DeepFace per-frame: %d valence/arousal pairs", len(face_valence))
+                face_provider = requested_emotion_provider
+                logger.info(
+                    "%s per-frame: %d valence/arousal pairs",
+                    requested_emotion_provider, len(face_valence),
+                )
                 provider_status.append(_provider_status(
                     name="emotion_per_frame",
-                    provider="deepface",
+                    provider=requested_emotion_provider,
                     status=ProviderExecutionStatus.used,
                 ))
             else:
@@ -481,15 +507,18 @@ def analyze_video(
                     name="emotion_per_frame",
                     provider="heuristic",
                     status=ProviderExecutionStatus.fallback,
-                    message="DeepFace per-frame returned no signals",
+                    message=f"{requested_emotion_provider} per-frame returned no signals",
                 ))
         except Exception:
-            logger.warning("DeepFace per-frame analysis failed — using heuristic", exc_info=True)
+            logger.warning(
+                "%s per-frame analysis failed — using heuristic",
+                requested_emotion_provider, exc_info=True,
+            )
             provider_status.append(_provider_status(
                 name="emotion_per_frame",
                 provider="heuristic",
                 status=ProviderExecutionStatus.fallback,
-                message="DeepFace per-frame failed",
+                message=f"{requested_emotion_provider} per-frame failed",
             ))
     else:
         provider_status.append(_provider_status(
@@ -606,7 +635,7 @@ def analyze_video(
         memorability_scorer = get_memorability_scorer()
         memorability_provider_name = getattr(memorability_scorer, "provider_name", "heuristic")
         memorability_scores = memorability_scorer.score_timeline(
-            video_path=video_path,
+            video_path=visual_source,
             timeline=timeline,
         )
         provider_status.append(_provider_status(
@@ -702,7 +731,7 @@ def analyze_video(
 
     pacing_score: float | None = None
     if scene_detection_enabled():
-        scene_cuts = detect_scene_cuts(video_path)
+        scene_cuts = detect_scene_cuts(visual_source)
         if scene_cuts is not None:
             pacing_score = pacing_score_from_cuts(scene_cuts, duration)
             provider_status.append(_provider_status(
@@ -724,9 +753,9 @@ def analyze_video(
             status=ProviderExecutionStatus.disabled,
         ))
 
-    # Step 6: Dominant emotion and intensity from DeepFace only for uploads.
-    # Derived from the per-frame DeepFace results computed in Step 2d, avoiding a
-    # redundant second full-video decode + DeepFace inference pass.
+    # Step 6: Dominant emotion and intensity from the face-emotion provider.
+    # Derived from the per-frame results computed in Step 2d, avoiding a
+    # redundant second full-video decode + inference pass.
     emotion_intensity = round(sum(face_arousal) / len(face_arousal), 3) if face_arousal else None
     dominant_emotion: str | None = None
     if face_signals is not None:
@@ -736,26 +765,26 @@ def analyze_video(
             dominant_interval=2.0,
         )
     if dominant_emotion is not None:
-        dominant_emotion_provider = "deepface"
+        dominant_emotion_provider = face_provider
         provider_status.append(_provider_status(
             name="dominant_emotion",
-            provider="deepface",
-            status=_status_from_requested(requested_emotion_provider, "deepface"),
+            provider=face_provider,
+            status=_status_from_requested(requested_emotion_provider, face_provider),
         ))
     else:
         dominant_emotion_provider = "none"
         provider_status.append(_provider_status(
             name="dominant_emotion",
-            provider="deepface",
+            provider=requested_emotion_provider,
             status=ProviderExecutionStatus.failed,
-            message="DeepFace unavailable; dominant emotion not inferred from heuristic fallback",
+            message=f"{requested_emotion_provider} unavailable; dominant emotion not inferred from heuristic fallback",
         ))
 
     # Step 6b: Optional temporal action score (disabled by default)
     action_recognition_score: float | None = None
     if temporal_analysis_enabled():
         requested_temporal_provider = _env_flag("TEMPORAL_ANALYZER_PROVIDER", "heuristic")
-        temporal_adapter = get_temporal_analyzer(video_path=video_path)
+        temporal_adapter = get_temporal_analyzer(video_path=visual_source)
         try:
             temporal_analysis = temporal_adapter.analyze(timeline=timeline)
         except Exception:
@@ -928,6 +957,7 @@ def analyze_video(
             face_valence=face_valence,
             face_arousal=face_arousal,
             face_dominant_emotions=face_signals.dominant_emotions if face_signals is not None else None,
+            face_provider=face_provider,
             audio_voice_intensity=audio_voice_intensity,
             audio_beat_drop=audio_beat_drop,
             audio_laughter_scream=audio_laughter_scream,
@@ -1042,7 +1072,7 @@ def analyze_video(
     if audio_energy is not None:
         visual_providers.append("librosa")
     if face_valence is not None or face_arousal is not None:
-        visual_providers.append("deepface")
+        visual_providers.append(face_provider)
 
     va_providers = (
         sorted({
@@ -1051,11 +1081,11 @@ def analyze_video(
             for provider in point.providers
         })
         if multimodal_emotion_points is not None
-        else (["deepface"] if face_valence is not None or face_arousal is not None else visual_providers)
+        else ([face_provider] if face_valence is not None or face_arousal is not None else visual_providers)
     )
     va_source_type = (
         MetricSourceType.ai
-        if any(provider in {"deepface", "qwen"} for provider in va_providers)
+        if any(provider in {"deepface", "hsemotion", "qwen"} for provider in va_providers)
         else MetricSourceType.derived
     )
 
@@ -1133,22 +1163,22 @@ def analyze_video(
             source_type=(
                 va_source_type
                 if dominant_emotion is not None and dominant_emotion_provider == "multimodal_va_fusion"
-                else MetricSourceType.ai if dominant_emotion is not None and dominant_emotion_provider == "deepface"
+                else MetricSourceType.ai if dominant_emotion is not None and dominant_emotion_provider in {"deepface", "hsemotion"}
                 else MetricSourceType.unavailable
             ),
             providers=(
                 va_providers
                 if dominant_emotion is not None and dominant_emotion_provider == "multimodal_va_fusion"
-                else [dominant_emotion_provider] if dominant_emotion is not None and dominant_emotion_provider == "deepface"
+                else [dominant_emotion_provider] if dominant_emotion is not None and dominant_emotion_provider in {"deepface", "hsemotion"}
                 else []
             ),
             message=(
                 "Dominant emotion inferred by multimodal V/A fusion"
                 if dominant_emotion is not None and dominant_emotion_provider == "multimodal_va_fusion"
                 else
-                "Dominant emotion inferred by DeepFace"
-                if dominant_emotion is not None and dominant_emotion_provider == "deepface"
-                else "Unavailable: DeepFace did not produce dominant emotion"
+                f"Dominant emotion inferred by {dominant_emotion_provider}"
+                if dominant_emotion is not None and dominant_emotion_provider in {"deepface", "hsemotion"}
+                else f"Unavailable: {requested_emotion_provider} did not produce dominant emotion"
             ),
         ),
         _metric_source(
@@ -1164,7 +1194,7 @@ def analyze_video(
         _metric_source(
             metric="attention_duration_seconds",
             source_type=MetricSourceType.derived if attention_duration_seconds is not None else MetricSourceType.unavailable,
-            providers=[provider for provider in [visual.provider, "deepface" if face_arousal else None, "librosa" if audio_energy else None, "qwen" if hooks and text_hooks_provider == "qwen" else None, "clip" if memorability_scores else None] if provider],
+            providers=[provider for provider in [visual.provider, face_provider if face_arousal else None, "librosa" if audio_energy else None, "qwen" if hooks and text_hooks_provider == "qwen" else None, "clip" if memorability_scores else None] if provider],
             message=(
                 "Longest continuous interval with high retention and multiple real attention signals"
                 if attention_duration_seconds is not None
@@ -1179,7 +1209,7 @@ def analyze_video(
         _metric_source(
             metric="hook_score",
             source_type=MetricSourceType.derived if hook_score is not None else MetricSourceType.unavailable,
-            providers=[visual.provider, "deepface", text_hooks_provider],
+            providers=[visual.provider, face_provider, text_hooks_provider],
             message="Derived from first-5s person/face/audio/text-hook evidence; not a calibrated AI model",
         ),
         _metric_source(

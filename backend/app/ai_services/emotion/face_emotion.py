@@ -19,8 +19,14 @@ def face_signals_from_deepface(
     valence: list[float] | None,
     arousal: list[float] | None,
     dominant_emotions: list[str | None] | None = None,
+    provider: str = "deepface",
 ) -> list[EmotionSignal]:
-    """Convert DeepFace V/A arrays to fusion-ready signals."""
+    """Convert per-frame face V/A arrays to fusion-ready signals.
+
+    ``provider`` records which real face-emotion model produced the signals
+    (e.g. ``"hsemotion"`` or ``"deepface"``) so multimodal provenance stays
+    accurate downstream.
+    """
     n = max(len(valence or []), len(arousal or []), len(dominant_emotions or []))
     signals: list[EmotionSignal] = []
     for index in range(n):
@@ -37,7 +43,7 @@ def face_signals_from_deepface(
             arousal=a,
             emotion=emotion or "Neutral",
             confidence=confidence,
-            provider="deepface",
+            provider=provider,
         ))
     return signals
 
