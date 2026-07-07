@@ -90,6 +90,7 @@ export interface AnalysisResult {
   provider_status?: ProviderStatus[];
   metric_sources?: MetricSource[];
   progress?: number;
+  stage?: string;
   video?: VideoMeta;
   overall_virality_score?: number;
   retention_score?: number;

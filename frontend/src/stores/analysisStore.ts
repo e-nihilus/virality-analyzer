@@ -16,6 +16,8 @@ interface AnalysisState {
   source: AnalysisSource;
   videoUrl: string | null;
   uploading: boolean;
+  uploadProgress: number;
+  uploadStage: string | null;
   playbackTime: number;
   isPlaying: boolean;
   setPlaybackTime: (t: number) => void;
@@ -30,6 +32,8 @@ export const useAnalysisStore = create<AnalysisState>((set) => ({
   source: "demo-mock",
   videoUrl: null,
   uploading: false,
+  uploadProgress: 0,
+  uploadStage: null,
   playbackTime: 0,
   isPlaying: false,
   setPlaybackTime: (t) => set({ playbackTime: t }),

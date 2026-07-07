@@ -171,6 +171,34 @@ body {
   50% { opacity: 0.6; transform: scale(1.1); }
 }
 
+/* ── Analysis loading screen ── */
+@keyframes progress-shimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+
+.progress-shimmer {
+  animation: progress-shimmer 1.8s ease-in-out infinite;
+}
+
+@keyframes stage-fade-in {
+  0% { opacity: 0; transform: translateY(6px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+.stage-fade-in {
+  animation: stage-fade-in 0.45s ease-out;
+}
+
+@keyframes loader-orbit {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+.loader-orbit {
+  animation: loader-orbit 3s linear infinite;
+}
+
 /* ── Utility — Scrim gradient ── */
 .scrim-bottom {
   background: linear-gradient(to top, rgba(10, 14, 20, 0.95) 0%, transparent 100%);

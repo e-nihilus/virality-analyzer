@@ -12,6 +12,7 @@ import InsightsPanel from "./components/intelligence/InsightsPanel";
 import TranscriptPanel from "./components/intelligence/TranscriptPanel";
 import ClipList from "./components/intelligence/ClipList";
 import MetricCard from "./components/ui/MetricCard";
+import AnalysisLoadingScreen from "./components/upload/AnalysisLoadingScreen";
 
 const BrainSphere = lazy(() => import("./components/sphere/BrainSphere"));
 
@@ -113,6 +114,11 @@ export default function App() {
         </div>
       </div>
     );
+  }
+
+  // Real upload in progress → rich, stage-aware loading screen.
+  if (uploading) {
+    return <AnalysisLoadingScreen />;
   }
 
   if (loading || !data) {

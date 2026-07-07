@@ -8,6 +8,12 @@ function setVideoUrl(url: string | null) {
   useAnalysisStore.setState({ videoUrl: url });
 }
 
+// Mirror upload progress + current stage into the global store so the
+// full-screen analysis loading screen can render a precise bar and messages.
+function reportToStore(progress: number, stage: string | null) {
+  useAnalysisStore.setState({ uploadProgress: progress, uploadStage: stage });
+}
+
 type UploadStatus = "idle" | "uploading" | "processing" | "done" | "error";
 
 // Polling uses backoff: starts fast, then slows down for long analyses to cut
@@ -44,6 +50,7 @@ export function useVideoUpload() {
     (analysisId: string) => {
       setStatus("processing");
       setProgress(30);
+      reportToStore(30, "Preparing analysis");
 
       let delay = POLL_INTERVAL_START_MS;
 
@@ -58,11 +65,14 @@ export function useVideoUpload() {
           const serverProgress = result.progress ?? 0;
 
           // Map server progress (0-1) to UI progress (30-95 during processing)
-          setProgress(Math.round(30 + serverProgress * 65));
+          const uiProgress = Math.round(30 + serverProgress * 65);
+          setProgress(uiProgress);
+          reportToStore(uiProgress, result.stage ?? "Analyzing video");
 
           if (result.status === "completed") {
             stopPolling();
             setProgress(100);
+            reportToStore(100, "Complete");
             useAnalysisStore.setState({
               analysis: result,
               source: sourceFromResult(result),
@@ -97,6 +107,7 @@ export function useVideoUpload() {
     async (file: File) => {
       setStatus("uploading");
       setProgress(0);
+      reportToStore(0, "Uploading video");
       setError(null);
       stopPolling();
 
@@ -131,13 +142,16 @@ export function useVideoUpload() {
         setVideoUrl(localUrl);
 
         setProgress(10);
+        reportToStore(10, "Uploading video");
         const { id, status: serverStatus } = await createAnalysis(file);
         setProgress(25);
+        reportToStore(25, "Preparing analysis");
 
         if (serverStatus === "completed") {
           // Synchronous analysis (shouldn't happen now, but handles edge case)
           const result = await fetchAnalysis(id);
           setProgress(100);
+          reportToStore(100, "Complete");
           useAnalysisStore.setState({
             analysis: result,
             source: sourceFromResult(result),
@@ -168,7 +182,12 @@ export function useVideoUpload() {
     const currentUrl = useAnalysisStore.getState().videoUrl;
     if (currentUrl) URL.revokeObjectURL(currentUrl);
     setVideoUrl(null);
-    useAnalysisStore.setState({ analysis: null, source: "demo-mock" });
+    useAnalysisStore.setState({
+      analysis: null,
+      source: "demo-mock",
+      uploadProgress: 0,
+      uploadStage: null,
+    });
     setStatus("idle");
     setProgress(0);
     setError(null);

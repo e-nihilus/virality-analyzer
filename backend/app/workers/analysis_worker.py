@@ -77,20 +77,24 @@ def _update_progress(
     analysis_id: str,
     progress: float,
     *,
+    stage: str | None = None,
     status: AnalysisStatus = AnalysisStatus.processing,
     user_id: str | None = None,
 ) -> None:
-    """Persist an intermediate progress update to disk."""
+    """Persist an intermediate progress + stage update to disk."""
     existing = storage_service.load_result(analysis_id)
     if existing is None:
         existing = AnalysisResult(
             id=analysis_id,
             status=status,
             progress=progress,
+            stage=stage,
         )
     else:
         existing.status = status
         existing.progress = progress
+        if stage is not None:
+            existing.stage = stage
     if user_id:
         existing.user_id = user_id
     storage_service.save_result(analysis_id, existing)
@@ -117,22 +121,19 @@ def run_analysis(analysis_id: str, *, user_id: str | None = None) -> AnalysisRes
     output_dir = str(video_path.parent)
 
     try:
-        # Progress: probing metadata
-        _update_progress(analysis_id, 0.1, user_id=user_id)
+        _update_progress(analysis_id, 0.02, stage="Preparing analysis", user_id=user_id)
         logger.info("Starting heuristic analysis for %s", analysis_id)
 
-        # Progress: extracting frames
-        _update_progress(analysis_id, 0.3, user_id=user_id)
+        def _on_progress(progress: float, stage: str) -> None:
+            _update_progress(analysis_id, progress, stage=stage, user_id=user_id)
 
         result = analyze_video(
             analysis_id=analysis_id,
             video_path=str(video_path),
             output_dir=output_dir,
+            progress_cb=_on_progress,
         )
         result.user_id = user_id
-
-        # Progress: finalizing
-        _update_progress(analysis_id, 0.9, user_id=user_id)
 
         storage_service.save_result(analysis_id, result)
         logger.info("Analysis completed for %s — status: %s", analysis_id, result.status)

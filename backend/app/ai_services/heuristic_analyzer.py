@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 from ..processing.audio_extractor import extract_audio_wav
 from ..processing.clip_ranker import build_clip_context, rank_clips, structured_reasons_from_context
@@ -288,14 +292,31 @@ def analyze_video(
     analysis_id: str,
     video_path: str,
     output_dir: str,
+    progress_cb: "Callable[[float, str], None] | None" = None,
 ) -> AnalysisResult:
-    """Run analysis while preserving the existing response contract."""
+    """Run analysis while preserving the existing response contract.
+
+    ``progress_cb(progress, stage)`` is called (when provided) at each major
+    pipeline stage with a cumulative progress fraction in [0, 1] and a short,
+    human-readable stage label for the UI loading screen. It is best-effort:
+    any callback error is swallowed so instrumentation never breaks analysis.
+    """
+
+    def _report(progress: float, stage: str) -> None:
+        if progress_cb is None:
+            return
+        try:
+            progress_cb(progress, stage)
+        except Exception:  # pragma: no cover - progress reporting is best-effort
+            logger.debug("progress_cb failed at stage %s", stage, exc_info=True)
+
     video_file = Path(video_path)
     filename = video_file.name
     provider_status: list[ProviderStatus] = []
     metric_sources: list[MetricSource] = []
 
     # Step 1: Probe metadata (FFmpeg optional)
+    _report(0.02, "Preparing analysis")
     probe = probe_video(video_path)
     if probe:
         duration = probe.duration_seconds
@@ -336,6 +357,7 @@ def analyze_video(
     # visual/CLIP/VideoMAE/scene-detection stages decode a small file instead of
     # re-decoding the full-resolution source several times. Audio-dependent
     # stages keep using the original. Falls back to the original on any failure.
+    _report(0.06, "Optimizing video for analysis")
     visual_source = ensure_downscaled_proxy(
         video_path, output_dir, source_height=height or None
     ) or video_path
@@ -343,6 +365,7 @@ def analyze_video(
         logger.info("Using downscaled proxy for visual stages: %s", visual_source)
 
     # Step 2: Extract visual signals (provider + fallback)
+    _report(0.15, "Detecting objects & scenes")
     requested_visual_provider = _env_flag("VISUAL_ANALYZER_PROVIDER", "heuristic")
     visual_adapter = get_visual_analyzer()
     try:
@@ -395,6 +418,7 @@ def analyze_video(
     audio_beat_drop = None
     audio_laughter_scream = None
     audio_voice_intensity = None
+    _report(0.34, "Analyzing audio")
     if librosa_available():
         logger.info("librosa available - extracting audio features for %s", analysis_id)
         wav_path = extract_audio_wav(video_path, output_dir)
@@ -475,6 +499,7 @@ def analyze_video(
     face_arousal: list[float] | None = None
     face_signals = None
     face_provider = "heuristic"
+    _report(0.42, "Reading facial emotion")
     requested_emotion_provider = _env_flag("EMOTION_ANALYZER_PROVIDER", "hsemotion")
     if requested_emotion_provider in {"hsemotion", "deepface"}:
         analyzer_fn = (
@@ -563,6 +588,7 @@ def analyze_video(
         ))
 
     # Step 3: Build timeline (with optional audio + AI fusion)
+    _report(0.55, "Building engagement timeline")
     timeline = build_timeline(
         duration,
         visual.frame_diffs,
@@ -630,6 +656,7 @@ def analyze_video(
     # Step 4: Rank clips with YOLO reasons and optional semantic memorability.
     memorability_scores: list[float] = []
     memorability_provider_name = "none"
+    _report(0.63, "Scoring memorability")
     requested_memorability_provider = _env_flag("MEMORABILITY_SCORER", "clip")
     try:
         memorability_scorer = get_memorability_scorer()
@@ -658,6 +685,7 @@ def analyze_video(
         and _env_flag("CLIP_RANKER_ENABLED", "true") in {"1", "true", "yes"}
         else None
     )
+    _report(0.72, "Selecting top clips")
     top_clips = rank_clips(
         timeline,
         max_clips=3,
@@ -730,6 +758,7 @@ def analyze_video(
         rewatch_factor = None
 
     pacing_score: float | None = None
+    _report(0.80, "Measuring pacing")
     if scene_detection_enabled():
         scene_cuts = detect_scene_cuts(visual_source)
         if scene_cuts is not None:
@@ -782,6 +811,7 @@ def analyze_video(
 
     # Step 6b: Optional temporal action score (disabled by default)
     action_recognition_score: float | None = None
+    _report(0.85, "Recognizing actions")
     if temporal_analysis_enabled():
         requested_temporal_provider = _env_flag("TEMPORAL_ANALYZER_PROVIDER", "heuristic")
         temporal_adapter = get_temporal_analyzer(video_path=visual_source)
@@ -807,6 +837,7 @@ def analyze_video(
         ))
 
     # Step 6c: Explanation generation (provider + fallback)
+    _report(0.90, "Generating AI insights")
     requested_explanation_provider = _env_flag("EXPLANATION_PROVIDER", "heuristic")
     explanation_generator = get_explanation_generator()
     explanation_provider = getattr(explanation_generator, "provider_name", "heuristic")
@@ -846,6 +877,7 @@ def analyze_video(
         ))
 
     # Step 7: Optional speech transcription + text hook detection
+    _report(0.95, "Transcribing speech & hooks")
     transcript_data: Transcript | None = None
     hooks = []
     transcript_metric_message: str | None = None
@@ -1272,6 +1304,7 @@ def analyze_video(
         else AnalysisSource.uploaded_real
     )
 
+    _report(0.99, "Finalizing report")
     return AnalysisResult(
         id=analysis_id,
         status=AnalysisStatus.completed,
@@ -1279,6 +1312,7 @@ def analyze_video(
         provider_status=provider_status,
         metric_sources=metric_sources,
         progress=1.0,
+        stage="Complete",
         video=video_meta,
         overall_virality_score=round(overall_virality, 3),
         retention_score=round(retention_score, 3),

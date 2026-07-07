@@ -125,6 +125,7 @@ class AnalysisResult(BaseModel):
     provider_status: list[ProviderStatus] = Field(default_factory=list)
     metric_sources: list[MetricSource] = Field(default_factory=list)
     progress: Optional[float] = Field(None, ge=0, le=1)
+    stage: Optional[str] = None
     video: Optional[VideoMeta] = None
     overall_virality_score: Optional[float] = Field(None, ge=0, le=1)
     retention_score: Optional[float] = Field(None, ge=0, le=1)
