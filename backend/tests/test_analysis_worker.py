@@ -27,6 +27,12 @@ def test_run_analysis_failure_does_not_fall_back_to_mock(monkeypatch, tmp_path):
         "save_result",
         lambda _analysis_id, result: saved_results.append(result) or Path("result.json"),
     )
+    cleaned = []
+    monkeypatch.setattr(
+        analysis_worker.storage_service,
+        "cleanup_analysis_artifacts",
+        lambda _analysis_id: cleaned.append(_analysis_id),
+    )
 
     def fail_analysis(**_kwargs):
         raise RuntimeError("boom")
@@ -34,6 +40,8 @@ def test_run_analysis_failure_does_not_fall_back_to_mock(monkeypatch, tmp_path):
     monkeypatch.setattr(analysis_worker, "analyze_video", fail_analysis)
 
     result = analysis_worker.run_analysis(analysis_id, user_id="user_1")
+
+    assert cleaned == [analysis_id]
 
     assert result.status == AnalysisStatus.failed
     assert result.analysis_source == AnalysisSource.failed

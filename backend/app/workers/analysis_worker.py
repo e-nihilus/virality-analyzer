@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 
 from ..ai_services.heuristic_analyzer import analyze_video
+from ..core.config import settings
 from ..schemas.analysis import (
     AnalysisResult,
     AnalysisSource,
@@ -137,6 +138,8 @@ def run_analysis(analysis_id: str, *, user_id: str | None = None) -> AnalysisRes
 
         storage_service.save_result(analysis_id, result)
         logger.info("Analysis completed for %s — status: %s", analysis_id, result.status)
+        if settings.cleanup_artifacts:
+            storage_service.cleanup_analysis_artifacts(analysis_id)
         return result
 
     except Exception as exc:
@@ -148,4 +151,6 @@ def run_analysis(analysis_id: str, *, user_id: str | None = None) -> AnalysisRes
             message=f"The uploaded video could not be analyzed: {exc}",
         )
         storage_service.save_result(analysis_id, result)
+        if settings.cleanup_artifacts:
+            storage_service.cleanup_analysis_artifacts(analysis_id)
         return result

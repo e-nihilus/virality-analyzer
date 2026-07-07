@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import logging
+import shutil
 from pathlib import Path
 
 from fastapi import UploadFile
 
 from ..core.paths import analysis_dir, result_path
 from ..schemas.analysis import AnalysisResult
+
+logger = logging.getLogger(__name__)
 
 MAX_UPLOAD_SIZE_MB = 1024
 MAX_UPLOAD_SIZE_BYTES = MAX_UPLOAD_SIZE_MB * 1024 * 1024
@@ -58,6 +62,28 @@ def load_result(analysis_id: str) -> AnalysisResult | None:
         return None
     data = json.loads(path.read_text(encoding="utf-8"))
     return AnalysisResult.model_validate(data)
+
+
+def cleanup_analysis_artifacts(analysis_id: str) -> None:
+    """Delete all intermediate artifacts for an analysis, keeping only result.json.
+
+    Removes the uploaded video, downscaled proxy, extracted frames, audio,
+    feature tensors, and any exported clips. These are all reproducible from a
+    re-upload and are never reused across analyses, so keeping them only wastes
+    disk space. Best-effort: any error is logged but never propagated so it can
+    never turn a successful analysis into a failure.
+    """
+    d = analysis_dir(analysis_id)
+    for entry in d.iterdir():
+        if entry.name == "result.json":
+            continue
+        try:
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("Failed to clean up artifact %s", entry, exc_info=True)
 
 
 def input_video_path(analysis_id: str) -> Path | None:

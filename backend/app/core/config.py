@@ -16,6 +16,13 @@ class Settings(BaseSettings):
     # Storage backend: "local" for filesystem, "s3" for future cloud storage
     storage_backend: str = "local"
 
+    # When True, delete all intermediate artifacts (uploaded video, proxy,
+    # frames, audio, feature tensors) once analysis finishes, keeping only
+    # result.json. These artifacts are reproducible and are never reused across
+    # uploads, so retaining them only wastes disk. Disabling this keeps the
+    # source video available for on-demand clip export.
+    cleanup_artifacts: bool = True
+
     # CORS — overridden per environment via AUREA_CORS_ORIGINS env var
     cors_origins: list[str] = [
         "http://localhost:5173",

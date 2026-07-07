@@ -92,7 +92,14 @@ def export_clip_endpoint(analysis_id: str, clip_index: int):
 
     source_video = storage_service.input_video_path(analysis_id)
     if source_video is None:
-        raise HTTPException(status_code=404, detail="Source video not found")
+        raise HTTPException(
+            status_code=410,
+            detail=(
+                "Source video is no longer available. Intermediate files are "
+                "removed after analysis to save disk space; re-upload the video "
+                "to export clips."
+            ),
+        )
 
     clips_dir = analysis_dir(analysis_id) / "clips"
     output = clips_dir / f"clip_{clip_index}.mp4"
